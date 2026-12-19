@@ -99,6 +99,10 @@ private func checkFnHold() -> Bool {
 
 @MainActor
 private func runSelfCheck() async -> Int32 {
+    if Bundle.main.bundleURL.pathExtension == "app", !AppUpdates.isConfigured(in: .main) {
+        fputs("self-check failed: invalid signed update configuration\n", stderr)
+        return 1
+    }
     guard checkFnHold() else {
         fputs("self-check failed: Fn hold handling\n", stderr)
         return 1

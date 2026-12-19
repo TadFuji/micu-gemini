@@ -169,12 +169,14 @@ struct LearnedDictionaryView: View {
                     Text("今後追加するアプリも対象です。パスワード欄や範囲を取得できない欄は除きます。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    if #available(macOS 27.3, *) {
+                    if EditAccess.canRequest {
                         individualAccess
                     }
                     if requestedAllApplications || !EditAccess.canRequest {
                         HStack {
-                            Text("確認画面が出ない場合は、システム設定の「＋」でmicu-gemini.appを追加し、許可範囲を選びます。")
+                            Text(EditAccess.canRequest
+                                ? "確認画面が出ない場合は、システム設定の「＋」でmicu-gemini.appを追加し、許可範囲を選びます。"
+                                : "この環境ではアプリごとの許可をここから申請できません。許可範囲を確認し、必要な場合だけ設定してください。")
                             Button("Finderでmicuを表示") { EditAccess.revealApp() }
                         }
                         .font(.caption).foregroundStyle(.secondary)

@@ -8,11 +8,12 @@ import MicuCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private static let versionLabel: String = {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.5.0"
-        return "Gemini " + version.split(separator: ".").prefix(2).joined(separator: ".")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.5.1"
+        return "Gemini " + version
     }()
     private static let otherBundleIDs = ["dev.micu.app", "dev.micu2.app", "dev.micu.local.app"]
 
+    private let updates = AppUpdates()
     private var statusItem: NSStatusItem!
     private var settings: AppSettings = AppSettings.load()
     private let dictionaryStore = DictionaryStore()
@@ -67,6 +68,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setupStatusBar()
         setupAudioRecorder()
         setupHotkeyMonitor()
+        updates.start(canInterrupt: { [weak self] in
+            guard let self, self.recordingStartedAt == nil, !self.isProcessing else { return false }
+            guard let model = self.settingsModel else { return true }
+            return !model.hasUnsavedDictionaryChanges && model.newKey.isEmpty && !model.testing && !model.checkingInput
+        }, showIndicator: { [weak self] available in
+            guard let button = self?.statusItem.button else { return }
+            button.title = available ? " ↑" : ""
+            button.imagePosition = available ? .imageLeading : .imageOnly
+            button.toolTip = "micu \(Self.versionLabel) • " + (available ? "アップデートがあります" : "音声入力と辞書")
+        })
         hudController.prewarm()
         let micMissing = AudioRecorder.authorizationStatus() != .authorized
         let needsInputSetup = !VoiceInputSource.ready
@@ -212,6 +223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hotkeyMonitor.onFocusInvalidated = { [weak self] in self?.processingFocusContext?.invalidate() }
         hotkeyMonitor.guidanceForPress = { [weak self] in
             guard let self else { return nil }
+            if self.updates.blocksNewRecording {
+                return "アップデートの確認が終わってから録音してください"
+            }
             if KeychainStore.lastLoadFailed {
                 return "キーチェーンから API キーを読み込めません"
             }
@@ -368,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         menu.addItem(.separator())
 
+        updates.addMenuItems(to: menu)
         let quitItem = NSMenuItem(title: "micu Gemini を終了", action: #selector(quitAction), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -432,6 +447,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     private func beginDictation(mode: DictationMode) {
+        guard !updates.blocksNewRecording else {
+            hotkeyMonitor.forceReset()
+            return
+        }
         if IsSecureEventInputEnabled() {
             activeDictationMode = .normal
             activeFocusContext = nil
@@ -743,7 +762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func reviewFailedAudioAction() { retryFailedAudio(attempt: .retryToHistory) }
 
     private func retryFailedAudio(attempt: AudioRecovery.Attempt) {
-        guard !isProcessing, recordingStartedAt == nil, let saved = audioRecovery.recording else { return }
+        guard !updates.blocksNewRecording, !isProcessing, recordingStartedAt == nil, let saved = audioRecovery.recording else { return }
         guard ensureGeminiKey() else { return }
         do {
             let fileURL = try AudioRecorder.writeTemporaryAudioFile(from: saved.data)

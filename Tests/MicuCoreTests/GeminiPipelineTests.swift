@@ -176,6 +176,78 @@ final class GeminiPipelineTests: XCTestCase {
         let outcome = try await pipeline.execute(audioFileURL: audio(), mode: .normal, settings: AppSettings(), entries: [])
         XCTAssertEqual(outcome.finalText, "リンゴ10個、バナナ10房")
     }
+
+    func testPublishedFruitExamplesWithOfflineGemini() async throws {
+        let samples: [(String, String, [String])] = [
+            ("りんごを5個、バナナを2房。やっぱり、りんごは10個",
+             "りんごを10個、バナナを2房。", ["りんごを10個、バナナを2房。", "りんごを10個、バナナを2房"]),
+            ("リンゴを5個、バナナを2房。やっぱりリンゴは10個。",
+             "リンゴを10個、バナナを2房。", ["リンゴを10個、バナナを2房。"]),
+            ("リンゴを5個、バナナを2房。あっ、やっぱりリンゴは10個にしてください。",
+             "リンゴを10個、バナナを2房でお願いします。",
+             ["リンゴを10個、バナナを2房でお願いします。", "リンゴを10個、バナナを2房にしてください。"]),
+            ("リンゴを5個、バナナを2房。あっ、やっぱりリンゴは10個にしてください",
+             "リンゴを10個、バナナを2房でお願いします。",
+             ["リンゴを10個、バナナを2房でお願いします", "リンゴを10個、バナナを2房にしてください",
+              "リンゴを10個、バナナを2房でお願いします。", "リンゴを10個、バナナを2房にしてください。"])
+        ]
+        let file = try audio()
+        for (input, polished, accepted) in samples {
+            // Gemini can either supply the corrected wording or simply echo the transcript.
+            for response in [polished, input] {
+                let transport = PipelineTransport(input, response)
+                let pipeline = GeminiPipeline(apiKey: "local-test", transport: transport)
+                let outcome = try await pipeline.execute(audioFileURL: file, mode: .normal, settings: AppSettings(), entries: [])
+                XCTAssertEqual(outcome.rawText, input)
+                if input.hasSuffix("10個"), response == polished {
+                    XCTAssertEqual(outcome.finalText, polished)
+                } else {
+                    XCTAssertTrue(accepted.contains(outcome.finalText), "Input: \(input), response: \(response), result: \(outcome.finalText)")
+                }
+            }
+        }
+    }
+
+    func testQuantityRepairPreservesOtherNumbersAndProtectedTerms() async throws {
+        let input = "りんごを5個、バナナを2房。やっぱりりんごは10個。"
+        let corrected = "りんごを10個、バナナを2房。"
+        let file = try audio()
+        for response in ["りんごを10個、バナナを3房。", "りんごを5個、バナナを2房。", "りんごを10個。"] {
+            let transport = PipelineTransport(input, response)
+            let outcome = try await GeminiPipeline(apiKey: "local-test", transport: transport).execute(
+                audioFileURL: file, mode: .normal, settings: AppSettings(), entries: [])
+            XCTAssertEqual(outcome.finalText, corrected, "Response: \(response)")
+        }
+
+        for term in ["りんご", "5個", "バナナ"] {
+            let transport = PipelineTransport(input, corrected)
+            let outcome = try await GeminiPipeline(apiKey: "local-test", transport: transport).execute(
+                audioFileURL: file, mode: .normal, settings: AppSettings(), entries: [DictionaryEntry(term: term)])
+            XCTAssertEqual(outcome.finalText, input, term)
+        }
+
+        let transport = PipelineTransport(input, corrected)
+        let disabled = try await GeminiPipeline(apiKey: "local-test", transport: transport).execute(
+            audioFileURL: file, mode: .normal, settings: AppSettings(enableJapaneseCorrections: false), entries: [])
+        XCTAssertEqual(disabled.finalText, input)
+    }
+
+    func testGeminiCannotRemoveAmbiguousQuantityAcrossSentences() async throws {
+        let cases = [
+            ("リンゴを5個、バナナを2房。明日はリンゴを10個。", "リンゴを10個、バナナを2房。"),
+            ("「リンゴを5個、バナナを2房。やっぱりリンゴは10個。」", "「リンゴを10個、バナナを2房。」"),
+            ("リンゴを5個、バナナを2房。やっぱりリンゴは10箱。", "リンゴを10箱、バナナを2房。"),
+            ("リンゴを5個、バナナを2房。やっぱりリンゴは10個追加。", "リンゴを10個、バナナを2房。"),
+            ("リンゴを5個、リンゴを3個。やっぱりリンゴは10個。", "リンゴを10個。")
+        ]
+        let file = try audio()
+        for (input, response) in cases {
+            let transport = PipelineTransport(input, response)
+            let outcome = try await GeminiPipeline(apiKey: "local-test", transport: transport).execute(
+                audioFileURL: file, mode: .normal, settings: AppSettings(), entries: [])
+            XCTAssertEqual(outcome.finalText, input)
+        }
+    }
     func testHintsOptInAndEnglishMode() async throws {
         let transport = PipelineTransport("こんにちは", "Hello.")
         let pipeline = GeminiPipeline(apiKey: "test", transport: transport)

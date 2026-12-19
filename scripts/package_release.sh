@@ -27,6 +27,7 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/micu_input_bundle.sh"
+source "${SCRIPT_DIR}/sparkle_bundle.sh"
 APP_NAME="micu-gemini"
 INFO_PLIST="${PROJECT_DIR}/Resources/Info.plist"
 ENTITLEMENTS_PATH="${PROJECT_DIR}/Resources/micu-gemini.entitlements"
@@ -88,6 +89,7 @@ cp "${INFO_PLIST}" "${STAGED_CONTENTS}/Info.plist"
 cp "${ICON_PATH}" "${STAGED_RESOURCES}/AppIcon.icns"
 cp "${PROJECT_DIR}/LICENSE" "${PROJECT_DIR}/LICENSE-Gemini-Client" "${STAGED_RESOURCES}/"
 assemble_micu_input "${STAGED_APP}" "${BIN_DIR}" "${PROJECT_DIR}"
+assemble_sparkle "${STAGED_APP}" "${SCRATCH_DIR}"
 
 # Strip debug information from both executables before signing either bundle.
 for executable in "${STAGED_MACOS}/${APP_NAME}" \
@@ -104,11 +106,13 @@ for executable in "${STAGED_MACOS}/${APP_NAME}" \
     fi
 done
 
-echo 'Signing the input-method helper and application...'
+echo 'Signing the input-method helper, Sparkle and application...'
 sign_micu_input "${STAGED_APP}" "${SIGN_IDENTITY}" 1
+sign_sparkle "${STAGED_APP}" "${SIGN_IDENTITY}" 1
 codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS_PATH}" \
     --sign "${SIGN_IDENTITY}" "${STAGED_APP}"
 verify_micu_input "${STAGED_APP}"
+verify_sparkle "${STAGED_APP}"
 codesign --verify --deep --strict --verbose=2 "${STAGED_APP}"
 "${STAGED_MACOS}/${APP_NAME}" --self-check
 

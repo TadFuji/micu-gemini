@@ -641,7 +641,7 @@ struct SettingsView: View {
                     Spacer()
                     Button(model.micAuthorized ? "システム設定を開く" : "マイクを許可") { model.requestMicrophonePermission() }
                 }
-                Text("録音キーを押して話し、離すと Gemini に送ります。録音中は Esc で取り消せます。")
+                Text("キーを押すと録音が始まり、離すと Gemini に送ります。短すぎる録音や Esc で取り消した録音は送りません。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("2　アプリへの自動入力") {
@@ -656,7 +656,7 @@ struct SettingsView: View {
                 if !model.inputSetupMessage.isEmpty { Text(model.inputSetupMessage).font(.caption) }
             }
             Section("3　修正した単語を覚える（任意）") {
-                Text("手直しを自動で検出する場合は、対象アプリだけを許可できます。履歴から単語を手動で登録することもできます。")
+                Text("手直しの自動検出にはアクセス許可が必要です。対応する macOS 27.3 以降ではアプリごとに許可できます。通常の音声入力と手動登録には不要です。")
                 Button("自動追加を設定") { model.showLearned = true; model.selectedTab = .dictionary }
             }
         }

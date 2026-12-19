@@ -104,4 +104,58 @@ final class QuantityCorrectionTests: XCTestCase {
         }
     }
 
+    func testPublishedFruitExamplesAndSpeechBoundaryVariations() {
+        let samples: [(String, [String])] = [
+            ("りんごを5個、バナナを2房。やっぱり、りんごは10個",
+             ["りんごを10個、バナナを2房", "りんごを10個、バナナを2房。"]),
+            ("りんごを5個、バナナを2房。やっぱりりんごは10個。",
+             ["りんごを10個、バナナを2房。"]),
+            ("リンゴを5個、バナナを2房。あっ、やっぱりリンゴは10個にしてください。",
+             ["リンゴを10個、バナナを2房でお願いします。", "リンゴを10個、バナナを2房にしてください。"]),
+            ("リンゴを5個、バナナを2房。あっ、やっぱりリンゴは10個にしてください",
+             ["リンゴを10個、バナナを2房でお願いします", "リンゴを10個、バナナを2房にしてください",
+              "リンゴを10個、バナナを2房でお願いします。", "リンゴを10個、バナナを2房にしてください。"]),
+            ("りんごを5個、バナナを2房、あ、やっぱり、りんごは10個。",
+             ["りんごを10個、バナナを2房。"]),
+            ("りんごを 5個、バナナを 2房。　あっ、 やっぱり、 りんごは 10個。",
+             ["りんごを10個、バナナを2房。"]),
+            ("鉛筆を3本、ノートを2冊。やっぱりノートは4冊。",
+             ["鉛筆を3本、ノートを4冊。"])
+        ]
+        for (input, accepted) in samples {
+            let result = JapaneseFormatting.correctExplicitRepairs(input, protectedTerms: [])
+            XCTAssertTrue(accepted.contains(result), "Input: \(input) -> \(result)")
+            XCTAssertEqual(JapaneseFormatting.correctExplicitRepairs(result, protectedTerms: []), result)
+        }
+    }
+
+    func testShortCrossSentenceCorrectionRetainsAmbiguousLists() {
+        let cases = [
+            "リンゴを5個、バナナを2房。やっぱりリンゴは10個。じゃなくて8個にしてください。",
+            "リンゴを5個、バナナを2房。やっぱりリンゴは10個。追加でお願いします。",
+            "リンゴを5個、明日はリンゴを2個。やっぱりリンゴは10個。",
+            "リンゴを5個、追加でリンゴを2個。やっぱりリンゴは10個。",
+            "リンゴを5個、バナナを2房。明日はリンゴを10個。",
+            "リンゴを5個、バナナを2房。明日はやっぱりリンゴを10個。",
+            "リンゴを5個、バナナを2房。リンゴを10個。",
+            "「リンゴを5個、バナナを2房。やっぱりリンゴは10個。」",
+            "リンゴを5個、バナナを2房。やっぱりリンゴは10箱。",
+            "リンゴを5個、バナナを2房。やっぱりリンゴは10個追加。",
+            "りんごを5個、リンゴを3個。やっぱりリンゴは10個。",
+            "リンゴを5個、バナナを2房。やっぱりリンゴは10個？",
+            "リンゴを5個、バナナを2房。\nやっぱりリンゴは10個。",
+            "リンゴを5個、バナナを2房。やっぱりリンゴは10個。やっぱりバナナは3房。"
+        ]
+        for input in cases {
+            let result = JapaneseFormatting.correctExplicitRepairs(input, protectedTerms: [])
+            XCTAssertEqual(result, input)
+            XCTAssertEqual(JapaneseFormatting.correctExplicitRepairs(result, protectedTerms: []), result)
+        }
+
+        let input = "りんごを5個、バナナを2房。あっ、やっぱりりんごは10個。"
+        for term in ["りんご", "5個", "バナナ"] {
+            XCTAssertEqual(JapaneseFormatting.correctExplicitRepairs(input, protectedTerms: [term]), input, term)
+        }
+    }
+
 }

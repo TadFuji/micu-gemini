@@ -36,11 +36,14 @@ enum QuantityCorrection {
         pattern: #"(?<=[をはァ-ヺー\p{Han}]|ばなな|ぶどう)"# + bunch + #"(?=[、,，]|$)"#
     )
     private static let clause = #"[^。！？!?\r\n]"#
+    // A pause can split the list from a short repair ("…2房。あっ、やっぱり…10個").
+    // Match only the adjacent list. The item parser below still has to validate
+    // the entire list, a unique matching name, and an unchanged counter.
     private static let separateRequest = try! NSRegularExpression(
         pattern: #"(?:^|(?<=[。！？!?\n]))((?:"# + clause + #"{1,120}?(?<=を"# + bunch + #")。[ 　]*"# + nextItem
-            + #")?"# + clause + #"{1,180}?)(?:。[ 　]*|[、,， 　]*)(?:あ[、,，]?[ 　]*)?"#
+            + #")?"# + clause + #"{1,180}?)[ 　]*(?:[。、,，][ 　]*)?(?:あっ?[ 　]*(?:[。、,，][ 　]*)?)?"#
             + #"((?:やっぱり|やはり|訂正して)[、,， 　]*"# + name + #"(?:は|を)[ 　]*"# + quantity
-            + #")(?:にしてください|でお願いします|に変更してください)(?=[。！!]|$)"#
+            + #")(?<ending>にしてください|でお願いします|に変更してください)?(?=[。！!]|$)"#
     )
 
     static func correctingLists(in text: String, protectedTerms: [String]) -> String {
@@ -53,6 +56,12 @@ enum QuantityCorrection {
                   NSIntersectionRange($0, match.range).length > 0
               }) else { return text }
 
+        // A bare repair is safe only at the end of the utterance.
+        if match.range(withName: "ending").location == NSNotFound {
+            let remainder = text[whole.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard remainder.isEmpty || remainder == "。" || remainder == "！" || remainder == "!" else { return text }
+        }
+
         // Use the same checks for units, duplicate names and additional quantities
         // as a single spoken list. Preserve the source verbatim if parsing fails.
         var normalizedList = String(text[list]).replacingOccurrences(
@@ -63,7 +72,14 @@ enum QuantityCorrection {
                   let number = bunches[String(normalizedList[range].dropLast(2))] else { return text }
             normalizedList.replaceSubrange(range, with: number + "房")
         }
-        let ending = text[whole].hasSuffix("に変更してください") ? "に変更してください" : "でお願いします"
+        // Do not turn a short memo into a request. The original final
+        // punctuation is outside the match and stays in the source.
+        let ending: String
+        if let suffix = Range(match.range(withName: "ending"), in: text) {
+            ending = text[suffix] == "に変更してください" ? "に変更してください" : "でお願いします"
+        } else {
+            ending = ""
+        }
         let joined = normalizedList + "、" + text[request] + ending
         let corrected = apply(String(joined))
         guard corrected != joined else { return text }
@@ -84,7 +100,7 @@ enum QuantityCorrection {
             guard let parts = captures(item, value) else { return input }
             let key = normalize(parts[1])
             guard unique.insert(key).inserted,
-                  !["アト","追加","プラス","合計","全部","別ニ","残リ"].contains(where: key.hasSuffix)
+                  !["アト","追加","プラス","合計","全部","別ニ","残リ", "明日", "翌日", "今日", "昨日"].contains(where: key.contains)
             else { return input }
             let replace = key == normalize(edit[2])
             if replace {
