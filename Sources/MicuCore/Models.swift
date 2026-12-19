@@ -133,6 +133,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.minRecordingSeconds = minRecordingSeconds
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case polishModel
+        case sendDictionaryHints = "sendSharedDictionaryHints"
+        case triggerKey, languagePreset, enablePolish, enableJapaneseFormatting
+        case enableJapaneseCorrections, enableEditLearning, enableSpokenLayout, fastJapaneseInput
+        case playStartSound, restoreClipboard, enableKanjiReadingReplacement, minRecordingSeconds
+    }
+
     /// Decodes persisted settings with forward-compatible defaults for missing fields.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)

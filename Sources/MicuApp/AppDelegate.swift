@@ -8,7 +8,7 @@ import MicuCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private static let versionLabel: String = {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.4.1"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.5.0"
         return "Gemini " + version.split(separator: ".").prefix(2).joined(separator: ".")
     }()
     private static let otherBundleIDs = ["dev.micu.app", "dev.micu2.app", "dev.micu.local.app"]
@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         AudioRecorder.cleanupOrphanedFiles()
         try? dictionaryStore.ensureDefaultFileExists()
+        _ = try? learnedDictionary.entries()
 
         setupMainMenu()
         setupStatusBar()
@@ -154,9 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.imagePosition = .imageLeading
-        statusItem.button?.title = "Gemini"
-        statusItem.button?.font = .systemFont(ofSize: 11, weight: .semibold)
+        statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.toolTip = "micu \(Self.versionLabel) • 音声入力と辞書"
         updateStatusIcon(for: .idle)
 
@@ -734,19 +733,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func updateStatusIcon(for phase: AppPhase) {
         guard let button = statusItem?.button else { return }
-        let symbolName: String
-        switch phase {
-        case .recording:
-            symbolName = "waveform.circle.fill"
-        case .transcribing, .polishing:
-            symbolName = "sparkles"
-        default:
-            symbolName = "mic"
-        }
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "micu Gemini") {
-            image.isTemplate = true
-            button.image = image
-        }
+        let image = MenuBarIcon.image(for: phase)
+        button.image = image
+        button.setAccessibilityLabel(image.accessibilityDescription)
     }
 
     @objc private func retryFailedAudioAction() { retryFailedAudio(attempt: .retryToInput) }

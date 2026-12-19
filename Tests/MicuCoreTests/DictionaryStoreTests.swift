@@ -38,12 +38,12 @@ final class DictionaryStoreTests: XCTestCase {
         ])
     }
 
-    func testParseLimitsToMax1000Terms() {
-        let lines = (1...1200).map { "Term\($0)" }.joined(separator: "\n")
+    func testParseLimitsToSharedCapacity() {
+        let lines = (1...5200).map { "Term\($0)" }.joined(separator: "\n")
         let entries = DictionaryStore.parse(text: lines)
-        XCTAssertEqual(entries.count, 1000)
+        XCTAssertEqual(entries.count, 5000)
         XCTAssertEqual(entries.first?.term, "Term1")
-        XCTAssertEqual(entries.last?.term, "Term1000")
+        XCTAssertEqual(entries.last?.term, "Term5000")
     }
 
     func testEnsureDefaultFileExistsCreatesZeroEntryTemplateWithoutLegacy() throws {

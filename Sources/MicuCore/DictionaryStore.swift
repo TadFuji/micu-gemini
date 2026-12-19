@@ -18,41 +18,20 @@ public struct DictionaryEntry: Equatable, Sendable {
 
 /// Thread-safe file store and parser for the user's custom dictionary (`dictionary.txt`).
 public final class DictionaryStore: @unchecked Sendable {
-    /// Maximum number of dictionary entries loaded or appended (`1000`).
-    public static let maxTerms = 1000
-
-    /// Default dictionary file location under `~/Library/Application Support/micu-gemini/dictionary.txt`.
+    // Four prior stores could each hold 1,000 entries. Leave room for new words after migration.
+    public static let maxTerms = 5000
     public static var defaultFileURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("micu-gemini", isDirectory: true)
-            .appendingPathComponent("dictionary.txt", isDirectory: false)
+        SharedDictionary.directory(in: SharedDictionary.root).appendingPathComponent("dictionary.txt")
     }
 
-    /// Prior `micu Local` dictionary location, used only for an explicit import.
-    public static var legacyMicuLocalFileURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("micu-local", isDirectory: true)
-            .appendingPathComponent("dictionary.txt", isDirectory: false)
-    }
-
-    /// Legacy Google-edition `micu` dictionary location, used only for an explicit import.
-    public static var legacyMicuFileURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("micu", isDirectory: true)
-            .appendingPathComponent("dictionary.txt", isDirectory: false)
-    }
+    public static var legacyMicuLocalFileURL: URL { SharedDictionary.root.appendingPathComponent("micu-local/dictionary.txt") }
+    public static var legacyMicuFileURL: URL { SharedDictionary.root.appendingPathComponent("micu/dictionary.txt") }
 
     /// Initial commented template written when creating a new dictionary file.
     public static let defaultTemplate = """
-    # micu Gemini 自分の辞書ファイル（最大 1,000 語）
+    # micu 共通辞書（Apple Intelligence 版・Gemini 版、最大 5,000 語）
     # ------------------------------------------------------------
-    # 1行につき1つの単語・固有名詞を書くと、変換に使用します。辞書ヒントをオンにすると登録語も Google に送ります。
+    # 単語・固有名詞を1行に1つ書きます。Gemini 版で共通辞書の送信を許可すると、登録語も Google に送ります。
     # 「#」で始まる行と空行は無視されます。
     #
     # 【書き方の例】
@@ -68,7 +47,10 @@ public final class DictionaryStore: @unchecked Sendable {
 
     public let fileURL: URL
     public let legacyMigrationURL: URL?
-    private let legacyMigrationURLs: [URL]
+    private let sharedRoot: URL?
+    private var checkedLegacy = false
+    private var skippedSources: [String] = []
+    public var migrationWarnings: [String] { lock.withLock { skippedSources } }
     private let fileManager: FileManager
     private let lock = NSRecursiveLock()
     private var cacheGeneration: UInt64 = 0
@@ -92,34 +74,30 @@ public final class DictionaryStore: @unchecked Sendable {
         }
     }
 
-    /// Indicates whether the dictionary file was copied from legacy `micu/dictionary.txt` on initialization.
+    /// Whether this instance imported existing words.
     public var migratedFromLegacy: Bool {
         lock.withLock { _migratedFromLegacy }
     }
 
-    /// Creates a dictionary store bound to a file URL.
-    ///
-    /// - Parameters:
-    ///   - fileURL: Destination dictionary file URL. Defaults to ``defaultFileURL``.
-    ///   - legacyMigrationURL: Optional legacy file URL to copy once if `fileURL` does not exist yet.
-    ///   - fileManager: File manager used for directory creation and file queries. Defaults to `.default`.
-    public init(
-        fileURL: URL = DictionaryStore.defaultFileURL,
-        legacyMigrationURL: URL? = nil,
-        fileManager: FileManager = .default
-    ) {
+    public convenience init() {
+        self.init(sharedRoot: SharedDictionary.root)
+    }
+
+    public convenience init(sharedRoot: URL) {
+        self.init(fileURL: SharedDictionary.directory(in: sharedRoot).appendingPathComponent("dictionary.txt"),
+                  legacyMigrationURL: nil, fileManager: .default, sharedRoot: sharedRoot)
+    }
+
+    /// An explicitly supplied file is isolated from the user's other dictionaries.
+    public convenience init(fileURL: URL, legacyMigrationURL: URL? = nil, fileManager: FileManager = .default) {
+        self.init(fileURL: fileURL, legacyMigrationURL: legacyMigrationURL, fileManager: fileManager, sharedRoot: nil)
+    }
+
+    private init(fileURL: URL, legacyMigrationURL: URL?, fileManager: FileManager, sharedRoot: URL?) {
         self.fileURL = fileURL
         self.legacyMigrationURL = legacyMigrationURL
-        if let legacyMigrationURL {
-            if legacyMigrationURL.standardizedFileURL == Self.legacyMicuFileURL.standardizedFileURL {
-                self.legacyMigrationURLs = [Self.legacyMicuLocalFileURL, legacyMigrationURL]
-            } else {
-                self.legacyMigrationURLs = [legacyMigrationURL]
-            }
-        } else {
-            self.legacyMigrationURLs = []
-        }
         self.fileManager = fileManager
+        self.sharedRoot = sharedRoot
     }
 
     /// Extracts unique target terms from parsed dictionary entries while preserving first-seen order.
@@ -691,6 +669,10 @@ public final class DictionaryStore: @unchecked Sendable {
 
     /// Parses raw dictionary text into deduplicated entries, capped at ``maxTerms``.
     public static func parse(text: String) -> [DictionaryEntry] {
+        parse(text: text, limit: maxTerms)
+    }
+
+    private static func parse(text: String, limit: Int) -> [DictionaryEntry] {
         var entries: [DictionaryEntry] = []
         var seenPlainTerms = Set<String>()
         var seenAliases = Set<String>()
@@ -728,7 +710,7 @@ public final class DictionaryStore: @unchecked Sendable {
 
             entries.append(entry)
 
-            if entries.count >= maxTerms {
+            if entries.count >= limit {
                 break
             }
         }
@@ -751,50 +733,65 @@ public final class DictionaryStore: @unchecked Sendable {
         }
     }
 
-    /// Ensures the dictionary file and its parent directory exist, migrating a legacy file if applicable.
+    private func withFile<T>(_ body: () throws -> T) throws -> T {
+        try lock.withLock {
+            try SharedDictionary.withLock(for: fileURL) {
+                try ensureDefaultFileExistsLocked()
+                return try body()
+            }
+        }
+    }
+
     public func ensureDefaultFileExists() throws {
-        try lock.withLock {
-            try ensureDefaultFileExistsLocked()
-        }
+        try withFile {}
     }
 
-    /// Reads the raw text contents of the dictionary file, creating/migrating the file if missing.
     public func readRawText() throws -> String {
-        try lock.withLock {
-            try ensureDefaultFileExistsLocked()
-            return try String(contentsOf: fileURL, encoding: .utf8)
+        try readSnapshot().text
+    }
+
+    /// Keep the editor's starting text and fingerprint tied to one read.
+    public func readSnapshot() throws -> (text: String, fingerprint: FileFingerprint) {
+        try withFile {
+            guard let snapshot = computeFingerprintLocked(),
+                  let text = String(data: snapshot.data, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
+            return (text, snapshot.fingerprint)
         }
     }
 
-    /// Atomically writes raw dictionary text to disk and invalidates the parsed entry cache.
+    public enum SaveError: Error { case changedOnDisk, tooManyTerms }
+
     public func saveRawText(_ text: String) throws {
-        try lock.withLock {
+        try withFile { try saveRawTextLocked(text) }
+    }
+
+    /// Compare and save inside the cross-process lock, including when the editor confirms an overwrite.
+    @discardableResult
+    public func saveRawText(_ text: String, ifUnchanged expected: FileFingerprint) throws -> FileFingerprint {
+        try withFile {
+            guard computeFingerprintLocked()?.fingerprint == expected else { throw SaveError.changedOnDisk }
             try saveRawTextLocked(text)
+            guard let saved = computeFingerprintLocked(preloadedData: Data(text.utf8)) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return saved.fingerprint
         }
     }
 
     /// Loads and caches parsed dictionary entries, re-parsing whenever the file fingerprint changes.
     public func loadEntries() throws -> [DictionaryEntry] {
-        try lock.withLock {
-            try ensureDefaultFileExistsLocked()
-            if let snapshot = computeFingerprintLocked(),
-               let cachedEntries,
+        try withFile {
+            guard let snapshot = computeFingerprintLocked() else { throw CocoaError(.fileReadUnknown) }
+            if let cachedEntries,
                cachedGeneration == cacheGeneration,
                cachedFileFingerprint == snapshot.fingerprint {
                 return cachedEntries
             }
 
-            let rawData = try Data(contentsOf: fileURL)
-            let raw: String
-            if let utf8 = String(data: rawData, encoding: .utf8) {
-                raw = utf8
-            } else {
-                raw = try String(contentsOf: fileURL, encoding: .utf8)
-            }
+            guard let raw = String(data: snapshot.data, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
             let parsed = Self.parse(text: raw)
-
             cachedGeneration = cacheGeneration
-            cachedFileFingerprint = computeFingerprintLocked(preloadedData: rawData)?.fingerprint
+            cachedFileFingerprint = snapshot.fingerprint
             cachedEntries = parsed
             return parsed
         }
@@ -815,8 +812,7 @@ public final class DictionaryStore: @unchecked Sendable {
             return false
         }
 
-        return try lock.withLock {
-            try ensureDefaultFileExistsLocked()
+        return try withFile {
             let currentRaw = try String(contentsOf: fileURL, encoding: .utf8)
             let currentEntries = Self.parse(text: currentRaw)
             if currentEntries.count >= Self.maxTerms {
@@ -845,25 +841,64 @@ public final class DictionaryStore: @unchecked Sendable {
     }
 
     private func ensureDefaultFileExistsLocked() throws {
-        let dir = fileURL.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: dir.path) {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
         if !fileManager.fileExists(atPath: fileURL.path) {
-            for legacyURL in legacyMigrationURLs
-            where legacyURL.standardizedFileURL != fileURL.standardizedFileURL
-                && fileManager.fileExists(atPath: legacyURL.path) {
-                if let legacyContent = try? String(contentsOf: legacyURL, encoding: .utf8) {
-                    try legacyContent.write(to: fileURL, atomically: true, encoding: .utf8)
-                    _migratedFromLegacy = true
-                    return
-                }
+            if let legacy = legacyMigrationURL, legacy.standardizedFileURL != fileURL.standardizedFileURL,
+               fileManager.fileExists(atPath: legacy.path) {
+                try saveRawTextLocked(String(contentsOf: legacy, encoding: .utf8))
+                _migratedFromLegacy = true
+            } else {
+                try saveRawTextLocked(Self.defaultTemplate)
             }
-            try Self.defaultTemplate.write(to: fileURL, atomically: true, encoding: .utf8)
         }
+        guard let sharedRoot, !checkedLegacy else { return }
+        skippedSources = try SharedDictionary.migrate(root: sharedRoot, into: fileURL) { data, name in
+            guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
+            try mergeLegacyLocked(text, from: name)
+        }
+        checkedLegacy = true
+    }
+
+    private func mergeLegacyLocked(_ text: String, from source: String) throws {
+        var raw = try String(contentsOf: fileURL, encoding: .utf8)
+        let current = Self.parse(text: raw)
+        var aliases = [String: String]()
+        var plain = Set<String>()
+        for entry in current {
+            if let alias = entry.alias { aliases[alias] = entry.term } else { plain.insert(entry.term) }
+        }
+        var additions = [String]()
+        var conflicts = [String]()
+        let imported = Self.parse(text: text, limit: Self.maxTerms + 1)
+        for entry in imported {
+            if let alias = entry.alias {
+                let rule = "\(alias) => \(entry.term)"
+                if let existing = aliases[alias] {
+                    if existing != entry.term { conflicts.append("# 競合（\(source)） \(rule)") }
+                    continue
+                }
+                additions.append(rule)
+            } else if plain.insert(entry.term).inserted {
+                let escaped = entry.term.hasPrefix("#") || entry.term.contains("=>")
+                additions.append(escaped ? "=> \(entry.term)" : entry.term)
+            }
+        }
+        guard current.count + additions.count <= Self.maxTerms, imported.count <= Self.maxTerms else {
+            throw SaveError.tooManyTerms
+        }
+        // Retain alternate spellings as inactive comments. Never replace a user's current rule.
+        if !conflicts.isEmpty {
+            let lines = Set(raw.components(separatedBy: .newlines))
+            additions += conflicts.filter { !lines.contains($0) }
+        }
+        guard !additions.isEmpty else { return }
+        if !raw.isEmpty && !raw.hasSuffix("\n") { raw += "\n" }
+        raw += additions.joined(separator: "\n") + "\n"
+        try saveRawTextLocked(raw)
+        _migratedFromLegacy = true
     }
 
     private func computeFingerprintLocked(preloadedData: Data? = nil) -> (fingerprint: FileFingerprint, data: Data)? {
+        guard (try? SharedDictionary.validateIfPresent(fileURL)) != nil else { return nil }
         guard let data = preloadedData ?? (try? Data(contentsOf: fileURL)) else {
             return nil
         }
@@ -879,11 +914,10 @@ public final class DictionaryStore: @unchecked Sendable {
     }
 
     private func saveRawTextLocked(_ text: String) throws {
-        let dir = fileURL.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: dir.path) {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard Self.parse(text: text, limit: Self.maxTerms + 1).count <= Self.maxTerms else {
+            throw SaveError.tooManyTerms
         }
-        try text.write(to: fileURL, atomically: true, encoding: .utf8)
+        try SharedDictionary.write(Data(text.utf8), to: fileURL)
         cacheGeneration &+= 1
         cachedGeneration = nil
         cachedFileFingerprint = nil

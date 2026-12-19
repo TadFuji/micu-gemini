@@ -58,6 +58,12 @@ final class SettingsModel: ObservableObject {
     private var loadedDictionaryText = ""
     private var loadedFileFingerprint: DictionaryStore.FileFingerprint?
     private var confirmedOverwriteFingerprint: DictionaryStore.FileFingerprint?
+    @Published var showDictionaryConflict = false
+    var dictionaryImportWarning: String {
+        let skipped = Set(dictionaryStore.migrationWarnings + learnedDictionary.migrationWarnings)
+        guard !skipped.isEmpty else { return "" }
+        return "一部の旧辞書を読み込めませんでした（\(skipped.sorted().joined(separator: "、"))）。原本は残っています。次の起動時に再試行します。"
+    }
     var hasUnsavedDictionaryChanges: Bool { dictionaryRawText != loadedDictionaryText }
     init(settings: AppSettings, dictionaryStore: DictionaryStore, learnedDictionary: LearnedDictionary, initialTab: SettingsTab = .general, onSettingsChanged: @escaping (AppSettings) -> Void, openHistoryReview: @escaping () -> Void = {}, onPreviewStartSound: @escaping () -> Void = {}) {
         self.settings = settings; self.dictionaryStore = dictionaryStore; self.learnedDictionary = learnedDictionary
@@ -166,75 +172,61 @@ final class SettingsModel: ObservableObject {
     }
 
     func reloadDictionary(force: Bool = false) {
-        if !force && hasUnsavedDictionaryChanges {
-            return
-        }
+        guard force || !hasUnsavedDictionaryChanges else { return }
         do {
-            let text = try dictionaryStore.readRawText()
-            let fingerprint = dictionaryStore.currentFileFingerprint()
-            dictionaryRawText = text
-            loadedDictionaryText = text
-            loadedFileFingerprint = fingerprint
+            let snapshot = try dictionaryStore.readSnapshot()
+            guard force || snapshot.fingerprint != loadedFileFingerprint else { return }
+            dictionaryRawText = snapshot.text
+            loadedDictionaryText = snapshot.text
+            loadedFileFingerprint = snapshot.fingerprint
             confirmedOverwriteFingerprint = nil
-            dictionaryEntryCount = DictionaryStore.parse(text: text).count
-            if dictionaryStore.migratedFromLegacy && dictionaryStatusMessage.isEmpty {
-                dictionaryStatusIsError = false
-                dictionaryStatusMessage = "既存の辞書を引き継ぎました。"
-            }
+            dictionaryEntryCount = DictionaryStore.parse(text: snapshot.text).count
+            dictionaryStatusIsError = false
+            dictionaryStatusMessage = dictionaryStore.migratedFromLegacy ? "旧版の辞書を共通辞書に引き継ぎました。" : ""
         } catch {
             dictionaryStatusIsError = true
-            dictionaryStatusMessage = "辞書の読み込みに失敗しました: \(error.localizedDescription)"
+            dictionaryStatusMessage = "辞書の読み込みに失敗しました。原本を確認してから再読込してください。"
         }
     }
 
-    func saveDictionary() {
-        let diskFingerprint = dictionaryStore.currentFileFingerprint()
-        if let loadedFileFingerprint,
-           let diskFingerprint,
-           diskFingerprint != loadedFileFingerprint,
-           confirmedOverwriteFingerprint != diskFingerprint {
-            confirmedOverwriteFingerprint = diskFingerprint
-            dictionaryStatusIsError = true
-            dictionaryStatusMessage = "外部エディタで辞書が更新されています。上書きする場合はもう一度「変更を保存」を押してください。"
-            return
-        }
+    func refreshSharedDictionary() {
+        guard isWindowVisible, selectedTab == .dictionary else { return }
+        reloadDictionary()
+        if showLearned { refreshLearned() }
+    }
 
-        do {
-            try dictionaryStore.saveRawText(dictionaryRawText)
-            let count = DictionaryStore.parse(text: dictionaryRawText).count
-            loadedDictionaryText = dictionaryRawText
-            loadedFileFingerprint = dictionaryStore.currentFileFingerprint()
-            confirmedOverwriteFingerprint = nil
-            dictionaryEntryCount = count
-            dictionaryStatusIsError = false
-            dictionaryStatusMessage = "辞書を保存しました（\(count) / \(DictionaryStore.maxTerms) 語）。"
-        } catch {
+    @discardableResult
+    func saveDictionary(overwrite: Bool = false) -> Bool {
+        guard let expected = overwrite ? confirmedOverwriteFingerprint : loadedFileFingerprint else {
             dictionaryStatusIsError = true
-            dictionaryStatusMessage = "辞書の保存に失敗しました: \(error.localizedDescription)"
+            dictionaryStatusMessage = "辞書を再読込してから保存してください。"
+            return false
         }
+        do {
+            loadedFileFingerprint = try dictionaryStore.saveRawText(dictionaryRawText, ifUnchanged: expected)
+            loadedDictionaryText = dictionaryRawText
+            confirmedOverwriteFingerprint = nil
+            dictionaryEntryCount = DictionaryStore.parse(text: dictionaryRawText).count
+            dictionaryStatusIsError = false
+            dictionaryStatusMessage = "共通辞書を保存しました（\(dictionaryEntryCount) 語）。"
+            return true
+        } catch DictionaryStore.SaveError.changedOnDisk {
+            confirmedOverwriteFingerprint = dictionaryStore.currentFileFingerprint()
+            showDictionaryConflict = confirmedOverwriteFingerprint != nil
+            dictionaryStatusMessage = "別の場所で辞書が更新されました。編集中の内容は残っています。"
+        } catch DictionaryStore.SaveError.tooManyTerms {
+            dictionaryStatusMessage = "登録できるのは \(DictionaryStore.maxTerms) 語までです。変更は保存していません。"
+        } catch {
+            dictionaryStatusMessage = "辞書の保存に失敗しました。\(error.localizedDescription)"
+        }
+        dictionaryStatusIsError = true
+        return false
     }
 
     func addQuickTerm() {
         let trimmed = quickTermInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-
-        if hasUnsavedDictionaryChanges {
-            let diskFingerprint = dictionaryStore.currentFileFingerprint()
-            if let loadedFileFingerprint,
-               let diskFingerprint,
-               diskFingerprint != loadedFileFingerprint {
-                dictionaryStatusIsError = true
-                dictionaryStatusMessage = "外部エディタで辞書が更新されています。先に「再読込」または「変更を保存」を行ってください。"
-                return
-            }
-            do {
-                try dictionaryStore.saveRawText(dictionaryRawText)
-            } catch {
-                dictionaryStatusIsError = true
-                dictionaryStatusMessage = "追加に失敗しました: \(error.localizedDescription)"
-                return
-            }
-        }
+        if hasUnsavedDictionaryChanges && !saveDictionary() { return }
 
         do {
             let added = try dictionaryStore.appendTerm(trimmed)
@@ -496,8 +488,8 @@ struct SettingsView: View {
                 Toggle("自動入力できないときは既存のクリップボードを保護する", isOn: $model.settings.restoreClipboard).onChange(of: model.settings.restoreClipboard) { _, _ in model.applySettingsChange() }
             }
             Section("送信とモデル") {
-                Text("文字起こしは Gemini Transcribe 1 を使用します。辞書ヒントをオンにすると、手動登録・自動追加の登録語も Google に送信します。") .font(.caption).fixedSize(horizontal: false, vertical: true)
-                Toggle("辞書の単語を認識のヒントとして Google に送る", isOn: $model.settings.sendDictionaryHints).onChange(of: model.settings.sendDictionaryHints) { _, _ in model.applySettingsChange() }
+                Text("文字起こしには Gemini Transcribe 1 を使います。下の設定をオンにすると、Apple 版で今後追加する語も含め、共通辞書の登録語や置換ルールを認識や整形のために Google に送ります。") .font(.caption).fixedSize(horizontal: false, vertical: true)
+                Toggle("共通辞書の単語を Google に送る", isOn: $model.settings.sendDictionaryHints).onChange(of: model.settings.sendDictionaryHints) { _, _ in model.applySettingsChange() }
                 TextField("整形モデル", text: $model.settings.polishModel).onChange(of: model.settings.polishModel) { _, _ in model.applySettingsChange() }
                 Button("整形モデルを初期値に戻す") { model.settings.polishModel = AppSettings.defaultPolishModel; model.applySettingsChange() }
             }
@@ -535,7 +527,13 @@ struct SettingsView: View {
     }
 
     private var dictionaryTab: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 9) {
+            Label("このMacの Apple Intelligence 版と Gemini 版で、登録・変更・削除が反映されます。", systemImage: "books.vertical")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if !model.dictionaryImportWarning.isEmpty {
+                Text(model.dictionaryImportWarning).font(.caption).foregroundStyle(.orange)
+            }
             Picker("辞書の種類", selection: $model.showLearned) {
                 Text(model.hasUnsavedDictionaryChanges ? "手動登録（未保存）" : "手動登録").tag(false)
                 Text("自動追加（Auto-added）").tag(true)
@@ -549,6 +547,17 @@ struct SettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear { model.refreshSharedDictionary() }
+        .onChange(of: model.showLearned) { _, _ in model.refreshSharedDictionary() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshSharedDictionary()
+        }
+        .alert("別の場所で共通辞書が更新されました", isPresented: $model.showDictionaryConflict) {
+            Button("キャンセル", role: .cancel) {}
+            Button("上書きする", role: .destructive) { model.saveDictionary(overwrite: true) }
+        } message: {
+            Text("上書きすると、もう一方のアプリやエディタでの変更が失われます。両方残すには、キャンセルして編集中の内容をコピーし、再読込してから追加してください。")
+        }
     }
 
     private var manualDictionary: some View {

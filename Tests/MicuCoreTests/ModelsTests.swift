@@ -88,6 +88,30 @@ final class ModelsTests: XCTestCase {
         XCTAssertTrue(loaded.restoreClipboard)
     }
 
+    func testSharedDictionaryHintsRequireNewConsent() throws {
+        let key = "dev.micu.gemini.app.settings"
+        let legacy = #"{"sendDictionaryHints":true,"triggerKey":"functionKey","polishModel":"gemini-test","enablePolish":false,"enableEditLearning":false,"minRecordingSeconds":0.75}"#
+        defaults.set(Data(legacy.utf8), forKey: key)
+
+        var expected = AppSettings(triggerKey: .functionKey, enablePolish: false,
+                                   enableEditLearning: false, minRecordingSeconds: 0.75)
+        expected.polishModel = "gemini-test"
+        var loaded = AppSettings.load(from: defaults)
+        XCTAssertEqual(loaded, expected)
+
+        for consent in [true, false] {
+            loaded.sendDictionaryHints = consent
+            loaded.save(to: defaults)
+            expected.sendDictionaryHints = consent
+            let reopened = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            XCTAssertEqual(AppSettings.load(from: reopened), expected)
+            let data = try XCTUnwrap(reopened.data(forKey: key))
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(json["sendSharedDictionaryHints"] as? Bool, consent)
+            XCTAssertNil(json["sendDictionaryHints"])
+        }
+    }
+
     func testLegacyPreferencesAreNotMigrated() {
         defaults.set(Data(#"{"triggerKey":"functionKey"}"#.utf8), forKey: "dev.micu.local.app.settings")
         XCTAssertEqual(AppSettings.load(from: defaults), AppSettings())

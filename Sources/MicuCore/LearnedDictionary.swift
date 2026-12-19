@@ -111,24 +111,66 @@ public final class LearnedDictionary: @unchecked Sendable {
     private struct Record: Codable { let term: String; let alias: String }
     private static let lock = NSRecursiveLock()
     private let fileURL: URL
-    public init(fileURL: URL = LearnedDictionary.defaultFileURL) { self.fileURL = fileURL }
-    public func entries() throws -> [DictionaryEntry] {
+    private let sharedRoot: URL?
+    private var checkedLegacy = false
+    private var skippedSources: [String] = []
+    public var migrationWarnings: [String] { Self.lock.withLock { skippedSources } }
+
+    public convenience init() { self.init(sharedRoot: SharedDictionary.root) }
+
+    public init(sharedRoot: URL) {
+        self.sharedRoot = sharedRoot
+        self.fileURL = SharedDictionary.directory(in: sharedRoot).appendingPathComponent("auto-added.json")
+    }
+    public init(fileURL: URL) {
+        self.fileURL = fileURL
+        self.sharedRoot = nil
+    }
+
+    // The same file lock protects read-modify-write operations in both apps. Avoid re-entering it.
+    private func withFile<T>(_ body: () throws -> T) throws -> T {
         try Self.lock.withLock {
-            guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
-            let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            guard let size, size <= 1_048_576 else { throw CocoaError(.fileReadCorruptFile) }
-            let records = try JSONDecoder().decode([Record].self, from: Data(contentsOf: fileURL))
-            guard records.count <= DictionaryStore.maxTerms else { throw CocoaError(.fileReadCorruptFile) }
-            var result: [DictionaryEntry] = []
-            var index = Index([])
-            for record in records {
-                let entry = DictionaryEntry(term: record.term, alias: record.alias)
-                guard index.insert(entry) else { throw CocoaError(.fileReadCorruptFile) }
-                result.append(entry)
+            try SharedDictionary.withLock(for: fileURL) {
+                if let sharedRoot, !checkedLegacy {
+                    skippedSources = try SharedDictionary.migrate(root: sharedRoot, into: fileURL) { data, _ in
+                        let incoming = try Self.decode(data)
+                        var result = try readLocked()
+                        var index = Index(result)
+                        let count = result.count
+                        for record in incoming where index.insert(record) { result.append(record) }
+                        if result.count > count { try save(result) }
+                    }
+                    checkedLegacy = true
+                }
+                return try body()
             }
-            return result
         }
     }
+
+    public func entries() throws -> [DictionaryEntry] {
+        try withFile { try readLocked() }
+    }
+
+    private func readLocked() throws -> [DictionaryEntry] {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let size, size <= 5_242_880 else { throw CocoaError(.fileReadCorruptFile) }
+        return try Self.decode(Data(contentsOf: fileURL))
+    }
+
+    private static func decode(_ data: Data) throws -> [DictionaryEntry] {
+        let records = try JSONDecoder().decode([Record].self, from: data)
+        guard records.count <= DictionaryStore.maxTerms else { throw CocoaError(.fileReadCorruptFile) }
+        var result: [DictionaryEntry] = []
+        var index = Index([])
+        for record in records {
+            let entry = DictionaryEntry(term: record.term, alias: record.alias)
+            guard index.insert(entry) else { throw CocoaError(.fileReadCorruptFile) }
+            result.append(entry)
+        }
+        return result
+    }
+
     // Track both sides so an automatic rule cannot shadow a manual spelling or form a chain.
     private struct Index {
         var aliases: Set<String>
@@ -151,34 +193,42 @@ public final class LearnedDictionary: @unchecked Sendable {
     }
 
     private func save(_ entries: [DictionaryEntry]) throws {
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard entries.count <= DictionaryStore.maxTerms else { throw DictionaryStore.SaveError.tooManyTerms }
         let data = try JSONEncoder().encode(entries.compactMap { e in e.alias.map { Record(term: e.term, alias: $0) } })
-        let temporary = fileURL.deletingLastPathComponent().appendingPathComponent(".micu-\(UUID())")
-        guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600])
-        else { throw CocoaError(.fileWriteUnknown) }
-        if rename(temporary.path, fileURL.path) != 0 {
-            let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
-        }
+        guard data.count <= 5_242_880 else { throw CocoaError(.fileWriteOutOfSpace) }
+        try SharedDictionary.write(data, to: fileURL)
     }
+
     @discardableResult public func add(_ entry: DictionaryEntry, manual: [DictionaryEntry]) throws -> Bool {
-        try Self.lock.withLock {
-            let current = try entries()
-            var index = Index(manual + current)
+        try withFile {
+            let current = try readLocked()
+            var rules = manual
+            if sharedRoot != nil {
+                // A manual rule may have been added since the caller read its snapshot.
+                let file = fileURL.deletingLastPathComponent().appendingPathComponent("dictionary.txt")
+                try SharedDictionary.validateIfPresent(file)
+                if FileManager.default.fileExists(atPath: file.path) {
+                    rules = DictionaryStore.parse(text: try String(contentsOf: file, encoding: .utf8))
+                }
+            }
+            var index = Index(rules + current)
             guard current.count < DictionaryStore.maxTerms, index.insert(entry) else { return false }
-            try save(current + [entry]); return true
+            try save(current + [entry])
+            return true
         }
     }
+
     public func remove(_ entry: DictionaryEntry) throws {
-        try Self.lock.withLock { let current = try entries(); try save(current.filter { $0 != entry }) }
-    }
-    public func merged(with manual: [DictionaryEntry]) -> [DictionaryEntry] {
-        Self.lock.withLock {
-            var result = manual
-            var index = Index(manual)
-            for entry in (try? entries()) ?? [] where index.insert(entry) { result.append(entry) }
-            return result
+        try withFile {
+            let current = try readLocked()
+            if current.contains(entry) { try save(current.filter { $0 != entry }) }
         }
+    }
+
+    public func merged(with manual: [DictionaryEntry]) -> [DictionaryEntry] {
+        var result = manual
+        var index = Index(manual)
+        for entry in (try? entries()) ?? [] where index.insert(entry) { result.append(entry) }
+        return result
     }
 }

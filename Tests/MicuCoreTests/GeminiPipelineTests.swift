@@ -41,6 +41,39 @@ final class GeminiPipelineTests: XCTestCase {
         XCTAssertEqual(pipeline.usageRecord?.transcribeUsage.inputTokens, 12)
         XCTAssertEqual(pipeline.usageRecord?.polishUsage?.inputTokens, 8)
     }
+    func testLegacyDictionaryConsentDoesNotSendSharedHintsUntilReenabled() async throws {
+        let name = "micu-gemini-consent-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(Data(#"{"sendDictionaryHints":true}"#.utf8), forKey: "dev.micu.gemini.app.settings")
+        let entries = [DictionaryEntry(term: "ManualSecret", alias: "ManualAlias")]
+        let learned = [DictionaryEntry(term: "LearnedSecret", alias: "LearnedAlias")]
+        let terms = ["ManualSecret", "ManualAlias", "LearnedSecret", "LearnedAlias"]
+
+        for consent in [false, true, false] {
+            let settings = AppSettings.load(from: defaults)
+            XCTAssertEqual(settings.sendDictionaryHints, consent)
+            let transport = PipelineTransport("資料を確認します", "資料を確認します。")
+            _ = try await GeminiPipeline(apiKey: "test", transport: transport).execute(
+                audioFileURL: audio(), mode: .normal, settings: settings,
+                entries: entries, learnedEntries: learned)
+            let requests = await transport.requests
+            XCTAssertEqual(requests.map { $0.url?.path },
+                           ["/v1beta/interactions", "/v1beta/models/gemini-3.5-flash-lite:generateContent"])
+            let bodies = await transport.bodies()
+            XCTAssertEqual(bodies.count, 2)
+            for (index, body) in bodies.enumerated() {
+                for term in terms {
+                    let isTranscriptionAlias = index == 0 && term.hasSuffix("Alias")
+                    XCTAssertEqual(body.contains(term), consent && !isTranscriptionAlias, term)
+                }
+            }
+            var updated = settings
+            updated.sendDictionaryHints = !consent
+            updated.save(to: defaults)
+        }
+    }
+
     func testFastModeMakesOneCallAndAppliesLocalLayout() async throws {
         let transport = PipelineTransport("挨拶です。改行、明日は休みです。")
         let pipeline = GeminiPipeline(apiKey: "test", transport: transport)
